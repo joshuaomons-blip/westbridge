@@ -11,6 +11,9 @@ export const LIMITS = {
   carQuote: { max: 5, windowSeconds: 3600 },
   receipt: { max: 10, windowSeconds: 900 },
   login: { max: 8, windowSeconds: 900 },
+  // Per account across all visitors: high, so a stranger can't easily lock the owner out.
+  loginAccount: { max: 60, windowSeconds: 900 },
+  twoStep: { max: 6, windowSeconds: 900 },
   passwordReset: { max: 3, windowSeconds: 3600 },
 } as const;
 
@@ -36,7 +39,9 @@ function salt(): string {
 /** Salted hash so raw IP addresses are never stored. */
 function bucketKey(action: string, identifier: string): string {
   const salt_ = salt();
-  return `${action}:${createHash("sha256").update(`${salt_}:${identifier}`).digest("hex").slice(0, 40)}`;
+  // Names must match the list accepted by hit_rate_limit() in the database.
+  const name = action === "loginAccount" ? "login" : action;
+  return `${name}:${createHash("sha256").update(`${salt_}:${action}:${identifier}`).digest("hex").slice(0, 40)}`;
 }
 
 /**

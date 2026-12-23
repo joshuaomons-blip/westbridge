@@ -309,6 +309,10 @@ psql "postgresql://...TEST-DATABASE..." -v ON_ERROR_STOP=1 -f supabase/tests/sec
 
 ## 16. How security works
 
+- **Two-step verification is required for every administrator.** After the password, the dashboard asks for a code from an authenticator app. The first sign-in shows the set-up page. The database refuses password-only sessions once an authenticator is active. Add a backup device under **My account**.
+- **Lost every device?** In Supabase open **Authentication → Users**, select the user and remove their MFA factors. The next sign-in shows the set-up page again. Protect the Supabase account itself with two-step verification.
+- **Limits live in the database too:** 10 wrong receipt codes per shipment per day, and 5 form messages per email address (60 in total) per hour.
+
 - **Logins** use Supabase Auth (hashed passwords, secure HTTP-only cookies). There is no hard-coded or hidden admin account.
 - **Every admin page and action checks on the server** that you are signed in, that your administrator profile is active, and that your role has the needed permission.
 - **The database enforces the same rules again** with Row Level Security, so even a bug in the website code can't expose or change data a role isn't allowed to touch.
