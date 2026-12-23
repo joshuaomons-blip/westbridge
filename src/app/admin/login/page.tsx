@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 import { AuthShell } from "@/components/admin/AuthShell";
 import { ActionForm, SubmitButton } from "@/components/admin/ActionForm";
 import { signIn } from "@/actions/admin/auth";
-import { getAdmin } from "@/lib/auth";
+import { getSignIn } from "@/lib/auth";
 import { isSupabaseConfigured } from "@/lib/env";
 
 export const metadata: Metadata = { title: "Sign in" };
@@ -16,7 +16,10 @@ const REASONS: Record<string, string> = {
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
-  if (await getAdmin()) redirect("/admin/dashboard");
+  const { stage } = await getSignIn();
+  if (stage === "ready") redirect("/admin/dashboard");
+  if (stage === "verify") redirect("/admin/two-step");
+  if (stage === "setup") redirect("/admin/two-step/setup");
 
   return (
     <AuthShell title="Administrator sign in" subtitle="Norvane Express dashboard">

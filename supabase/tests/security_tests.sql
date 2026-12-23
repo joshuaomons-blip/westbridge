@@ -86,9 +86,37 @@ select t.ok((public.get_public_tracking('DEMO00000001') ->> 'is_demo')::boolean,
 select t.ok(public.submit_contact_inquiry('Anna', 'Anna@Example.com', 'Question', 'Hello, I have a question.', 'pl') like 'INQ-%', 'anon can submit an inquiry via the function');
 select t.fails($$select public.submit_contact_inquiry('', 'a@b.cc', 's', 'long enough message', 'en')$$, 'empty name rejected');
 select t.fails($$select public.submit_contact_inquiry('A', 'not-an-email', 's', 'long enough message', 'en')$$, 'invalid email rejected');
-select t.ok(public.hit_rate_limit('test:ip1', 3, 60) and public.hit_rate_limit('test:ip1', 3, 60) and public.hit_rate_limit('test:ip1', 3, 60), 'rate limiter allows up to the limit');
-select t.ok(not public.hit_rate_limit('test:ip1', 3, 60), 'rate limiter blocks over the limit');
+select t.ok(public.hit_rate_limit('tracking:' || repeat('a', 40), 3, 60) and public.hit_rate_limit('tracking:' || repeat('a', 40), 3, 60) and public.hit_rate_limit('tracking:' || repeat('a', 40), 3, 60), 'rate limiter allows up to the limit');
+select t.ok(not public.hit_rate_limit('tracking:' || repeat('a', 40), 3, 60), 'rate limiter blocks over the limit');
+select t.ok(not public.hit_rate_limit('db:receipt:x', 5, 60), 'visitors cannot touch internal rate-limit buckets');
 reset role;
+
+\echo '--- form limits, receipts and two-step verification ---'
+set role anon;
+select set_config('request.jwt.claims', '', false);
+do $$ begin for i in 1..5 loop perform public.submit_contact_inquiry('Bot', 'bot@example.com', 'Spam', 'Hello, buy my things.', 'en'); end loop; end $$;
+select t.fails($$select public.submit_contact_inquiry('Bot', 'bot@example.com', 'Spam', 'Hello, buy my things.', 'en')$$, 'sixth message from one address in an hour is blocked');
+reset role;
+insert into public.shipments (tracking_number, sender_name, sender_phone, origin_country, origin_city, recipient_name, destination_country, destination_city)
+values ('TESTRECEIPT1', 'S', '+48 600 111 234', 'Poland', 'Kraków', 'R', 'Germany', 'München');
+set role anon;
+do $$ begin for i in 1..20 loop
+  if public.get_customer_receipt('TESTRECEIPT1', '1234') is null then raise exception 'FAILED: correct code refused'; end if;
+end loop; end $$;
+do $$ begin for i in 1..10 loop
+  if public.get_customer_receipt('TESTRECEIPT1', '0000') is not null then raise exception 'FAILED: wrong code accepted'; end if;
+end loop; end $$;
+select t.ok(public.get_customer_receipt('TESTRECEIPT1', '1234') is null, 'receipt locks after 10 wrong codes');
+reset role;
+delete from public.shipments where tracking_number = 'TESTRECEIPT1';
+insert into auth.mfa_factors (user_id, status) values ('33333333-3333-4333-8333-333333333333', 'verified');
+set role authenticated;
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","aal":"aal1"}', false);
+select t.ok(not public.is_admin() and public.my_admin_context() is null and not public.has_permission('shipments.read'), 'password alone gives no access once two-step is on');
+select set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","aal":"aal2"}', false);
+select t.ok(public.is_admin() and (public.my_admin_context() ->> 'two_step')::boolean and public.has_permission('shipments.read'), 'access works after two-step');
+reset role;
+delete from auth.mfa_factors;
 
 \echo '--- operator ---'
 set role authenticated;
@@ -101,7 +129,7 @@ select 'ship', public.create_shipment(jsonb_build_object(
   'package_description','Ceramics','package_quantity','2','weight_kg','3.5','current_status','shipment_registered',
   'internal_notes','fragile - call before delivery','link_sender_as_customer','true','initial_location','Kraków, PL'))::text;
 
-select t.ok((select (v::jsonb ->> 'tracking_number') ~ '^WB[0-9]{11}$' from t.vars where k='ship'), 'server-generated tracking number has expected format');
+select t.ok((select (v::jsonb ->> 'tracking_number') ~ '^(WB|NV)[0-9]{11}$' from t.vars where k='ship'), 'server-generated tracking number has expected format');
 select t.ok((select current_status from public.shipments where id = (select (v::jsonb->>'id')::uuid from t.vars where k='ship')) = 'shipment_registered', 'initial status stored');
 select t.ok((select count(*) from public.shipment_events where shipment_id = (select (v::jsonb->>'id')::uuid from t.vars where k='ship')) = 1, 'initial tracking event created');
 select t.ok((select customer_id is not null from public.shipments where id = (select (v::jsonb->>'id')::uuid from t.vars where k='ship')), 'sender linked as customer');

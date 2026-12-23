@@ -29,22 +29,36 @@ export type AdminContext = {
   role_code: string;
   role_name: string;
   permissions: Permission[];
+  /** True only when this session passed two-step verification. */
+  two_step: boolean;
 };
 
+export type SignInStage = "signed_out" | "not_admin" | "setup" | "verify" | "ready";
+
 /**
- * The signed-in, ACTIVE administrator — verified with Supabase Auth on the
- * server (getUser validates the token) and looked up in the database.
+ * Where this visitor is in the sign-in process. getUser validates the token
+ * with Supabase Auth; the database decides whether the account is an active
+ * administrator and whether the session passed two-step verification.
  */
-export const getAdmin = cache(async (): Promise<AdminContext | null> => {
-  if (!isSupabaseConfigured()) return null;
+export const getSignIn = cache(async (): Promise<{ stage: SignInStage; admin: AdminContext | null }> => {
+  if (!isSupabaseConfigured()) return { stage: "signed_out", admin: null };
   const supabase = await createSessionClient();
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  if (!user) return null;
+  if (!user) return { stage: "signed_out", admin: null };
   const { data, error } = await supabase.rpc("my_admin_context");
-  if (error || !data) return null;
-  return data as AdminContext;
+  if (error) return { stage: "not_admin", admin: null };
+  const admin = data as AdminContext | null;
+  if (admin?.two_step === true) return { stage: "ready", admin };
+  if (user.factors?.some((f) => f.status === "verified")) return { stage: "verify", admin: null };
+  return admin ? { stage: "setup", admin } : { stage: "not_admin", admin: null };
+});
+
+/** The signed-in, ACTIVE administrator — only after two-step verification. */
+export const getAdmin = cache(async (): Promise<AdminContext | null> => {
+  const { stage, admin } = await getSignIn();
+  return stage === "ready" ? admin : null;
 });
 
 export function can(admin: AdminContext | null, permission: Permission): boolean {
@@ -53,8 +67,10 @@ export function can(admin: AdminContext | null, permission: Permission): boolean
 
 /** For pages: redirect to login if not an active administrator. */
 export async function requireAdmin(): Promise<AdminContext> {
-  const admin = await getAdmin();
-  if (!admin) redirect("/admin/login?reason=unauthorized");
+  const { stage, admin } = await getSignIn();
+  if (stage === "setup") redirect("/admin/two-step/setup");
+  if (stage === "verify") redirect("/admin/two-step");
+  if (stage !== "ready" || !admin) redirect("/admin/login?reason=unauthorized");
   return admin;
 }
 

@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { AuthShell } from "@/components/admin/AuthShell";
 import { ActionForm, FieldError, SubmitButton } from "@/components/admin/ActionForm";
 import { updatePassword } from "@/actions/admin/auth";
+import { getSignIn } from "@/lib/auth";
 import { createSessionClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = { title: "Choose a password" };
@@ -14,6 +15,7 @@ export default async function UpdatePasswordPage({ searchParams }: { searchParam
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) redirect("/admin/login?reason=link_expired");
+  if ((await getSignIn()).stage === "verify") redirect("/admin/two-step?next=/admin/update-password");
   const { welcome } = await searchParams;
 
   return (

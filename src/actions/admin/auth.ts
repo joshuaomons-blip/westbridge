@@ -6,6 +6,8 @@ import { createSessionClient } from "@/lib/supabase/server";
 import { checkRateLimit, clientIp } from "@/lib/rate-limit";
 import { env, isSupabaseConfigured } from "@/lib/env";
 import { passwordSchema } from "@/lib/validation";
+import { getSignIn } from "@/lib/auth";
+import { safeAdminPath } from "@/lib/two-step";
 import type { ActionResult } from "./_util";
 
 const loginSchema = z.object({
@@ -20,23 +22,26 @@ export async function signIn(_prev: ActionResult, fd: FormData): Promise<ActionR
 
   const ip = await clientIp();
   const allowed =
-    (await checkRateLimit("login", `ip:${ip}`)) && (await checkRateLimit("login", `email:${parsed.data.email}`));
+    (await checkRateLimit("login", `ip:${ip}`)) && (await checkRateLimit("loginAccount", `email:${parsed.data.email}`));
   if (!allowed) return { error: "Too many sign-in attempts. Please wait 15 minutes and try again." };
 
   const supabase = await createSessionClient();
-  const { error } = await supabase.auth.signInWithPassword(parsed.data);
+  const { data: signedIn, error } = await supabase.auth.signInWithPassword(parsed.data);
   // Same message for unknown email and wrong password.
   if (error) return { error: "Incorrect email or password." };
+
+  const next = safeAdminPath(fd.get("next"));
+  if (signedIn.user.factors?.some((f) => f.status === "verified")) {
+    redirect(`/admin/two-step?next=${encodeURIComponent(next)}`);
+  }
 
   const { data: ctx } = await supabase.rpc("my_admin_context");
   if (!ctx) {
     await supabase.auth.signOut();
     return { error: "This account does not have active administrator access." };
   }
-  await supabase.rpc("write_audit_event", { p_action: "auth.sign_in", p_summary: "Signed in" });
-
-  const next = String(fd.get("next") ?? "");
-  redirect(next.startsWith("/admin/") && !next.startsWith("//") ? next : "/admin/dashboard");
+  // No authenticator yet: setting one up is required before the dashboard opens.
+  redirect("/admin/two-step/setup");
 }
 
 export async function signOut(): Promise<void> {
@@ -77,6 +82,7 @@ export async function updatePassword(_prev: ActionResult, fd: FormData): Promise
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return { error: "Your reset link has expired. Please request a new one." };
+  if ((await getSignIn()).stage === "verify") redirect("/admin/two-step?next=/admin/update-password");
 
   const { error } = await supabase.auth.updateUser({ password });
   if (error) return { error: error.message.includes("different") ? "Choose a password you haven't used before." : "The password could not be updated." };
